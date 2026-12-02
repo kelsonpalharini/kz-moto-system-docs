@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KZ Moto System API
-  version: 0.33.0
+  version: 0.56.0
   summary: Multi-tenant management API for automotive repair shops.
   description: |
     REST API consumed directly by the web frontend (no BFF).
@@ -24,6 +24,9 @@ info:
     - Tenants are provisioned by platform administrators; owners join through an invitation.
     - `{tenantID}` in a path only selects a tenant. The server verifies an active membership and
       the required permission on every request; non-members receive 404.
+    - When the tenant's license (trial or paid period plus grace days) has ended, the tenant is
+      read-only: reads and exports keep working and writes answer `402 subscription_required`,
+      except the billing routes used to subscribe.
 servers:
   - url: https://kz-moto-api-hom.onrender.com
     description: Staging (hom). On the free plan the first request after 15 idle minutes takes about a minute.
@@ -31,6 +34,8 @@ servers:
     description: Local development (make run or make docker-up)
 security: []
 tags:
+  - name: billing
+    description: "Platform subscription (Stripe Checkout, customer portal, webhooks). When the trial or the paid period ends the tenant becomes read-only: every write answers `402 subscription_required` except the billing routes."
   - name: fiscal
     description: Fiscal documents (NFC-e, NFS-e, NF-e) through Focus NFe; per-workshop settings and product tax profiles.
   - name: intelligence
@@ -129,6 +134,48 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /.well-known/jwks.json:
+    get:
+      operationId: getIdentityKeys
+      tags: [auth]
+      summary: Public keys of KZ Identity product tokens
+      description: |
+        JSON Web Key Set (ES256, P-256) that verifies the tokens of `POST /api/v1/auth/product-token`. Cached for
+        5 minutes; empty when product tokens are not configured.
+      responses:
+        "200":
+          description: The key set.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JWKS"
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      tags: [auth]
+      summary: Create a KZ account (rider sign-up)
+      description: |
+        Self sign-up of a Grupo KZ account (used by Clube KZ) that signs the user in. The account has no workshop
+        access: that only comes from a tenant membership. The e-mail starts unverified. An e-mail already in use
+        returns `email_taken` (sign in instead). Same rate limits as sign-in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/Tokens"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/auth/login:
     post:
       operationId: login
@@ -264,6 +311,37 @@ paths:
               schema:
                 $ref: "#/components/schemas/User"
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/auth/product-token:
+    post:
+      operationId: createProductToken
+      tags: [auth]
+      summary: Exchange the session for a product token
+      description: |
+        Returns a signed JWT (ES256, 10 minutes) for another Grupo KZ product, which verifies it with
+        `/.well-known/jwks.json`. Claims: `sub` (user id), `aud`, `iss` = `kz-identity`, `sid` (session), `email`,
+        `iat`, `exp`. Ask for a new one before it expires; revoking the session stops new exchanges.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductTokenRequest"
+      responses:
+        "200":
+          description: The product token.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductToken"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /api/v1/auth/sessions:
     get:
       operationId: listSessions
@@ -388,6 +466,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateMemberRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200": { $ref: "#/components/responses/Member" }
         "204": { $ref: "#/components/responses/NoContent" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -416,6 +495,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ReplaceRolesRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200": { $ref: "#/components/responses/Member" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -483,6 +563,7 @@ paths:
             schema:
               $ref: "#/components/schemas/InviteRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201": { $ref: "#/components/responses/Invitation" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -502,6 +583,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/InvitationID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -675,7 +757,7 @@ paths:
       operationId: platformDashboard
       tags: [platform]
       summary: Activity of every tenant in a period
-      description: "Platform administrators only. Completed sales (total, count, per local day), work orders created and active members per tenant since the start of the period (UTC days). Each tenant is read in its own row-level security context."
+      description: "Platform administrators only. Completed sales (total, count, per local day), work orders created and active members per tenant since the start of the period (UTC days). Each tenant is read in its own row-level security context. Demonstration workshops are left out of the dashboard."
       security: [{ bearerAuth: [] }]
       parameters:
         - name: days
@@ -732,6 +814,7 @@ paths:
             schema:
               $ref: "#/components/schemas/EmailSettingsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The settings (secrets are never returned).
           headers:
@@ -763,6 +846,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ChannelTestRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -886,6 +970,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WhatsAppSettingsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The settings (secrets are never returned).
           headers:
@@ -917,6 +1002,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ChannelTestRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -976,6 +1062,7 @@ paths:
             schema:
               $ref: "#/components/schemas/MessageTemplateRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The saved template.
           headers:
@@ -1007,6 +1094,7 @@ paths:
           required: true
           schema: { type: string, enum: [email, whatsapp] }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The default template.
           headers:
@@ -1055,6 +1143,7 @@ paths:
             schema:
               $ref: "#/components/schemas/MessageSettings"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The saved settings.
           headers:
@@ -1139,6 +1228,290 @@ paths:
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/public/links/resolve:
+    post:
+      operationId: resolveShortLink
+      tags: [public]
+      summary: Resolve a short link from an e-mail
+      description: "No authentication. E-mails show <site>/l/<code> instead of URLs with tokens; the frontend sends the code and opens the returned path (with its fragment). Codes expire with their token (7 days). Rate limited per client."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, pattern: "^[A-Za-z0-9]{12}$" }
+      responses:
+        "200":
+          description: The frontend path to open.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [target]
+                properties:
+                  target: { type: string, description: "Path with fragment, e.g. /reset-password#token=..." }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429":
+          description: Too many lookups from this client.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/public/work-order-documents/approval:
+    post:
+      operationId: approveFromWorkOrderDocument
+      tags: [public]
+      summary: Open the approval page from a work order document
+      description: "No authentication. Issues a fresh single-use approval link for the work order behind a document link (revoking older approval links) and returns the frontend path to open. Every document link keeps working while the work order awaits approval. Rate limited per client."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenant_id, token]
+              properties:
+                tenant_id: { type: string, format: uuid }
+                token: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: Path of the approval page (with its token in the fragment).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [path]
+                properties:
+                  path: { type: string }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410":
+          description: The link is invalid or has expired.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many requests from this client.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/public/work-order-documents/inspect:
+    post:
+      operationId: inspectWorkOrderDocument
+      tags: [public]
+      summary: Read a work order document from its link
+      description: "No authentication. Returns the work order page behind a document link (read only). Rate limited per client."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenant_id, token]
+              properties:
+                tenant_id: { type: string, format: uuid }
+                token: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: The work order document.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workshop, code, status, customer_name, vehicle, plate, odometer_km, complaint, diagnosis, promised_at, created_at, completed_at, delivered_at, items_total, approved_total, items, expires_at]
+                properties:
+                  workshop:
+                    type: object
+                    additionalProperties: false
+                    required: [name, slug, logo_url, primary_color, store]
+                    properties:
+                      name: { type: string }
+                      slug: { type: string }
+                      logo_url: { type: [string, "null"] }
+                      primary_color: { type: [string, "null"] }
+                      store: { type: string }
+                  code: { type: string }
+                  status: { type: string }
+                  customer_name: { type: string }
+                  vehicle: { type: string }
+                  plate: { type: [string, "null"] }
+                  odometer_km: { type: [integer, "null"] }
+                  complaint: { type: [string, "null"] }
+                  diagnosis: { type: [string, "null"] }
+                  promised_at: { type: [string, "null"], format: date-time }
+                  created_at: { type: string, format: date-time }
+                  completed_at: { type: [string, "null"], format: date-time }
+                  delivered_at: { type: [string, "null"], format: date-time }
+                  items_total: { type: string }
+                  approved_total: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [item_type, description, quantity, unit_price, discount, line_total, status]
+                      properties:
+                        item_type: { type: string }
+                        description: { type: string }
+                        quantity: { type: string }
+                        unit_price: { type: string }
+                        discount: { type: string }
+                        line_total: { type: string }
+                        status: { type: string }
+                  expires_at: { type: string, format: date-time }
+        "410":
+          description: The link is invalid or has expired.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many requests from this client.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/public/demo/session:
+    post:
+      operationId: startDemoSession
+      tags: [public]
+      summary: Sign in to the demonstration workshop
+      description: "No authentication. Only when the API runs with DEMO_ENABLED; signs in as the demo account of the chosen role in the demonstration workshop (recreated with sample data every night). Demo accounts are never platform administrators; the demo workshop sends no messages and cannot invite people. Rate limited per client."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { type: string, enum: [owner, manager, attendant, mechanic, cashier, finance, stock_keeper] }
+      responses:
+        "200":
+          description: Tokens of the demo account and the demo workshop.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [token_type, access_token, access_token_expires_at, refresh_token, refresh_token_expires_at, tenant_id, slug]
+                properties:
+                  token_type: { type: string }
+                  access_token: { type: string }
+                  access_token_expires_at: { type: string, format: date-time }
+                  refresh_token: { type: string }
+                  refresh_token_expires_at: { type: string, format: date-time }
+                  tenant_id: { type: string, format: uuid }
+                  slug: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429":
+          description: Too many demo sign-ins from this client.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/platform/tenants/{tenantID}/fiscal-license:
+    get:
+      operationId: getPlatformFiscalLicense
+      tags: [platform]
+      summary: Fiscal document licensing of a workshop
+      description: "Platform administrators only. Prices per document kind (fixed monthly price per released store, notes included per store each month, price of each extra note), the active stores with the released kinds and the authorized notes of this month, and this month's amount."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalLicense"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: updatePlatformFiscalLicense
+      tags: [platform]
+      summary: Set the fiscal document prices and store releases of a workshop
+      description: "Platform administrators only. Upserts the given prices (by kind) and store releases (by location). A store without the kind released cannot issue it (403 fiscal_not_licensed); workshops cannot change releases. Audited."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FiscalLicense"
+      responses:
+        "200":
+          description: The saved licensing.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalLicense"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/platform/plans:
     get:
       operationId: listPlatformPlans
@@ -1192,6 +1565,222 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/tenants/{tenantID}/billing:
+    get:
+      operationId: getBilling
+      tags: [billing]
+      summary: Subscription, license and plan prices
+      description: "Any member, also while read-only. `days_left` counts today (1 = last day; null = no expiry; 0 or less = ended). Each plan shows the monthly total for the active stores (stores beyond `included_locations` are charged at `extra_location_price`). `available` is false when Stripe is not configured or in the demonstration workshop."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingStatus"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenantID}/billing/checkout:
+    post:
+      operationId: startBillingCheckout
+      tags: [billing]
+      summary: Start a subscription checkout
+      description: "Requires `billing.manage`; works while read-only. Returns the Stripe Checkout URL (card, boleto or Pix Automático; promotion codes accepted). The subscription starts when Stripe confirms the payment (webhook); the browser returns to `/{slug}/assinatura?checkout=success|canceled`. `409 already_subscribed` when a subscription is live (use PUT /billing/plan), `409 plan_not_priced`, `403 demo_restricted`, `503 billing_unavailable`, `502 payment_provider_error`."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillingPlanRequest"
+      responses:
+        "201":
+          description: Checkout created.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingURL"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/tenants/{tenantID}/billing/portal:
+    post:
+      operationId: openBillingPortal
+      tags: [billing]
+      summary: Open the Stripe customer portal
+      description: "Requires `billing.manage`; works while read-only. Payment method, invoices and cancellation (at the end of the paid period). `409 no_subscription` before the first checkout."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "201":
+          description: Portal session created.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingURL"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/tenants/{tenantID}/billing/plan:
+    put:
+      operationId: changeBillingPlan
+      tags: [billing]
+      summary: Change the plan of a live subscription
+      description: "Requires `billing.manage`. Prorated on the next invoice; the extra stores follow the new plan's price. `409 no_subscription` without a live subscription."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillingPlanRequest"
+      responses:
+        "200":
+          description: The subscription after the change.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingSubscription"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/tenants/{tenantID}/billing/survey:
+    post:
+      operationId: answerBillingSurvey
+      tags: [billing]
+      summary: "Answer the trial survey (\"Are you enjoying it?\")"
+      description: "Any member, also while read-only. Rating 1-5, what is missing and whether the member wants to be contacted; listed to the platform owner as a lead."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillingSurveyRequest"
+      responses:
+        "201":
+          description: Recorded.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingLead"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/public/billing/stripe-webhook:
+    post:
+      operationId: stripeWebhook
+      tags: [billing]
+      summary: Stripe webhook
+      description: "Called by Stripe only; the `Stripe-Signature` header (HMAC with STRIPE_WEBHOOK_SECRET, at most 5 minutes old) is required. Handles checkout.session.completed, customer.subscription.* and invoice.paid; a paid invoice extends the license to the end of the paid period plus 3 grace days. Repeated events are ignored."
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          schema: { type: string, maxLength: 2000 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Received.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookReceived"
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/v1/platform/billing/subscriptions:
+    get:
+      operationId: platformListSubscriptions
+      tags: [platform, billing]
+      summary: Subscriptions of every tenant
+      description: "Platform administrators only. Tenants that started a subscription (latest 500)."
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Subscriptions.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingSubscriptionList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/platform/billing/leads:
+    get:
+      operationId: platformListLeads
+      tags: [platform, billing]
+      summary: Trial survey answers (leads)
+      description: "Platform administrators only. Newest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of leads.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingLeadList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/intelligence/summary:
     get:
       operationId: getIntelligenceSummary
@@ -1267,7 +1856,21 @@ paths:
           in: path
           required: true
           schema: { type: string, enum: [accept, dismiss, resolve, reopen] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                note: { type: [string, "null"], maxLength: 500 }
+                reason:
+                  type: [string, "null"]
+                  enum: [not_applicable, already_served, wrong_data, no_interest, other, null]
+                  description: "Only for dismiss: why the opportunity does not apply (feeds the effectiveness panel)."
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1285,6 +1888,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TenantID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: The finished analysis.
           headers:
@@ -1360,6 +1964,7 @@ paths:
             schema:
               $ref: "#/components/schemas/IntelligencePreferences"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The saved preferences.
           headers:
@@ -1412,6 +2017,7 @@ paths:
             schema:
               $ref: "#/components/schemas/MaintenanceIntervalRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: The interval.
           headers:
@@ -1447,6 +2053,7 @@ paths:
             schema:
               $ref: "#/components/schemas/MaintenanceIntervalRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The interval.
           headers:
@@ -1476,6 +2083,7 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1629,6 +2237,42 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/tenants/{tenantID}/fiscal/releases:
+    get:
+      operationId: listFiscalReleases
+      tags: [fiscal]
+      summary: Fiscal documents released for each store
+      description: "Requires `fiscal.read`. Which documents (NFC-e, NF-e, NFS-e) the plan releases for each active store; set by the platform owner. Issuing a kind that is not released answers 403 fiscal_not_licensed."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [location_id, name, nfce, nfe, nfse]
+                      properties:
+                        location_id: { type: string, format: uuid }
+                        name: { type: string }
+                        nfce: { type: boolean }
+                        nfe: { type: boolean }
+                        nfse: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/tenants/{tenantID}/fiscal/settings:
     get:
       operationId: getFiscalSettings
@@ -1665,6 +2309,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FiscalSettingsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The saved settings.
           headers:
@@ -1693,6 +2338,7 @@ paths:
           in: query
           schema: { type: string, enum: [homologation, production] }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The token works.
           headers:
@@ -1759,6 +2405,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ProductTaxProfileRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The saved profile.
           headers:
@@ -1787,8 +2434,47 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: The document (authorized, rejected or error, with the provider message).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocument"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: Focus NFe rejected the token.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/tenants/{tenantID}/sales/{saleID}/nfe:
+    post:
+      operationId: issueSaleNFe
+      tags: [fiscal]
+      summary: Issue the NF-e of a sale
+      description: "Requires `fiscal.issue`. The cashier's choice instead of the NFC-e (`nfe_enabled`). Completed sale with an identified customer (CPF or CNPJ) with address (street, city, state, CEP), the store's legal entity and NCM on every product. A sale has one live NFC-e or NF-e, never both (409 sale_invoice_exists). Asynchronous at Focus NFe: usually `processing`, checked every minute and on POST /fiscal-documents/{id}/refresh. When authorized, the customer gets the fiscal_document_issued message, with consent. 422 nfe_customer_required without a customer document."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: saleID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: The document (processing, authorized, rejected or error, with the provider message).
           headers:
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
@@ -1849,6 +2535,7 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: The document (processing, authorized, rejected or error, with the provider message).
           headers:
@@ -1912,6 +2599,7 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: All fiscal documents of the work order after issuing, newest first.
           headers:
@@ -1949,6 +2637,7 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The document after the check.
           headers:
@@ -2020,6 +2709,7 @@ paths:
               properties:
                 reason: { type: string, minLength: 15, maxLength: 255 }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: The cancelled document.
           headers:
@@ -2085,6 +2775,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateLegalEntityRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2140,6 +2831,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateLegalEntityRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2196,6 +2888,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateLocationRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2251,6 +2944,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateLocationRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2306,6 +3000,7 @@ paths:
             schema:
               $ref: "#/components/schemas/MemberLocations"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2364,6 +3059,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreatePartyRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2419,6 +3115,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdatePartyRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2477,6 +3174,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreatePartyRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2532,6 +3230,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdatePartyRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2587,6 +3286,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ContactRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2620,6 +3320,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ContactPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2674,6 +3375,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PartyAddressRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2707,6 +3409,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PartyAddressPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2764,6 +3467,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateVehicleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2819,6 +3523,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateVehicleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -2874,6 +3579,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PlateRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -2929,6 +3635,7 @@ paths:
             schema:
               $ref: "#/components/schemas/OwnershipRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3269,6 +3976,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateAppointmentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3323,6 +4031,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateAppointmentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3355,6 +4064,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StatusChangeRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3410,6 +4120,7 @@ paths:
             schema:
               $ref: "#/components/schemas/InspectionTemplateRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3464,6 +4175,7 @@ paths:
             schema:
               $ref: "#/components/schemas/InspectionTemplateRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3490,6 +4202,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TemplateID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3516,6 +4229,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TemplateID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3571,6 +4285,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StartInspectionRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3625,6 +4340,7 @@ paths:
             schema:
               $ref: "#/components/schemas/InspectionResultsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3658,6 +4374,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CompleteInspectionRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3719,6 +4436,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateWorkOrderRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3773,6 +4491,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateWorkOrderRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3806,6 +4525,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WorkOrderItemRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3839,6 +4559,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WorkOrderItemPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3860,7 +4581,7 @@ paths:
       operationId: changeWorkOrderStatus
       tags: [work-orders]
       summary: Change the work order status
-      description: "draft -> awaiting_approval -> (approval) -> approved -> in_progress <-> waiting_parts -> completed -> delivered. Delivering and cancelling started work need `workorders.close`."
+      description: "draft -> awaiting_approval -> (approval) -> approved -> in_progress <-> waiting_parts -> completed -> delivered. Delivering and cancelling started work need `workorders.close`. Completing opens the work order sale (draft, `work_order_id`) that the PDV charges; delivering creates no receivables."
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -3872,6 +4593,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StatusChangeRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -3947,6 +4669,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WorkOrderApprovalRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -3963,6 +4686,46 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/work-orders/{workOrderID}/document-links:
+    post:
+      operationId: shareWorkOrderDocument
+      tags: [work-orders]
+      security: [{ bearerAuth: [] }]
+      summary: Share the work order document with the customer
+      description: "Issues a 30-day short link to the work order page (printable as PDF). While the work order awaits approval the page offers the customer to approve (POST /public/work-order-documents/approval). With send_email the customer gets the link by e-mail in the workshop's brand (not for demo workshops); whatsapp_phone/whatsapp_text prefill WhatsApp."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                send_email: { type: boolean }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: Link issued.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [url, expires_at, approval, email_sent, whatsapp_phone, whatsapp_text]
+                properties:
+                  url: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  approval: { type: boolean }
+                  email_sent: { type: boolean }
+                  whatsapp_phone: { type: [string, "null"], description: "Customer number with country code, digits only." }
+                  whatsapp_text: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/work-orders/{workOrderID}/approval-links:
     post:
       operationId: createWorkOrderApprovalLink
@@ -3974,6 +4737,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/WorkOrderID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4006,6 +4770,7 @@ paths:
             schema:
               $ref: "#/components/schemas/TechniciansRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4059,6 +4824,7 @@ paths:
             schema:
               $ref: "#/components/schemas/LaborEntryRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4161,6 +4927,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ProductCategoryRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4193,6 +4960,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ProductCategoryPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4253,6 +5021,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ProductRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4307,6 +5076,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ProductPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4362,6 +5132,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockLocationRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4394,6 +5165,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockLocationPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4480,6 +5252,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockAdjustmentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4545,6 +5318,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockTransferRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4599,6 +5373,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockTransferItemsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4625,6 +5400,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TransferID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4651,6 +5427,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TransferID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4677,6 +5454,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TransferID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4735,6 +5513,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PurchaseOrderRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4789,6 +5568,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PurchaseOrderItemsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4815,6 +5595,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/OrderID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4841,6 +5622,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/OrderID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4898,6 +5680,7 @@ paths:
           application/xml:
             schema: { type: string, format: binary }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -4953,6 +5736,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SupplierInvoiceReviewRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -4986,6 +5770,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SupplierInvoiceMatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5018,6 +5803,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SupplierInvoiceInstallmentsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5045,6 +5831,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/InvoiceID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5078,6 +5865,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SupplierInvoiceCreateProductsRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5105,6 +5893,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/InvoiceID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5138,6 +5927,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CancelRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5193,6 +5983,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialAccountRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5247,6 +6038,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialAccountPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5301,6 +6093,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialCategoryRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5333,6 +6126,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialCategoryPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5393,6 +6187,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialEntryRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5435,6 +6230,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialTransferRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5477,6 +6273,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ReasonRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5537,6 +6334,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialTitleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5575,6 +6373,40 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: reclassifyAccountPayable
+      tags: [finance]
+      summary: "Reclassify a payable (chart of accounts)"
+      description: "Requires `finance.manage`. Changes the category; its payments follow it in the result by category (the ledger is append-only; card fees keep theirs). Card acquirer receivables follow their sale and cannot be reclassified."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/TitleIDPayable"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [category_id]
+              properties:
+                category_id: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialTitle"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/accounts-payable/{payableID}/payments:
     post:
       operationId: payPayable
@@ -5593,6 +6425,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PaymentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5635,6 +6468,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ReasonRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5662,6 +6496,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TitleIDPayable"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5722,6 +6557,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FinancialTitleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5760,6 +6596,40 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: reclassifyAccountReceivable
+      tags: [finance]
+      summary: "Reclassify a receivable (chart of accounts)"
+      description: "Requires `finance.manage`. Changes the category; its payments follow it in the result by category (the ledger is append-only; card fees keep theirs). Card acquirer receivables follow their sale and cannot be reclassified."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/TitleIDReceivable"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [category_id]
+              properties:
+                category_id: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinancialTitle"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/accounts-receivable/{receivableID}/payments:
     post:
       operationId: payReceivable
@@ -5778,6 +6648,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PaymentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5820,6 +6691,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ReasonRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5847,6 +6719,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/TitleIDReceivable"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5862,6 +6735,47 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/finance/result-by-category:
+    get:
+      operationId: getFinanceResultByCategory
+      tags: [finance]
+      summary: "Management result per category of the chart of accounts and month"
+      description: "Requires `finance.read`. basis=cash: ledger entries by cash date (transfers left out). basis=competence: payables and receivables by due date (payables negative; card settlements of receivables left out) plus the ledger entries without a title (PDV cash and PIX, manual entries, register differences) by competence date, with their reversals. Income is positive, expenses negative; category_id null = without category. Period of at most 2 years."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - { name: basis, in: query, required: true, schema: { type: string, enum: [cash, competence] } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - $ref: "#/components/parameters/LocationFilter"
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [month, category_id, amount, entries]
+                      properties:
+                        month: { type: string, format: date, description: "First day of the month." }
+                        category_id: { type: [string, "null"], format: uuid }
+                        amount: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+                        entries: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/finance/summary:
     get:
@@ -5921,6 +6835,7 @@ paths:
             schema:
               $ref: "#/components/schemas/TenantSettingsPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -5975,6 +6890,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CashRegisterRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -5991,6 +6907,30 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/cash-registers/{registerID}:
+    delete:
+      operationId: deleteCashRegister
+      tags: [cash]
+      summary: Delete a register that was never opened
+      description: "Requires `cash.adjust` and access to the register's store. Only registers without any session (`has_sessions` false) can be deleted; otherwise 409 register_in_use, so the cash history is kept. Audited."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: registerID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "204":
+          description: Deleted.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
   /api/v1/tenants/{tenantID}/cash-registers/{registerID}/sessions/open:
     post:
       operationId: openCashSession
@@ -6008,6 +6948,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CashOpenRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6087,6 +7028,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CashMovementRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6108,7 +7050,7 @@ paths:
       operationId: closeCashSession
       tags: [cash]
       summary: "Blind close with the counted amount"
-      description: "Requires `cash.close`. The difference is posted to the ledger (cash differences) and flagged in the audit log above the tenant alert."
+      description: "Requires `cash.close`. Cash counted in `counted_amount` and the other payment methods in `counts`; expected, counted and difference are stored per method. Only the cash difference is posted to the ledger (cash differences) and flagged in the audit log above the tenant alert; other methods' differences are recorded in the audit metadata."
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -6120,6 +7062,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CashCloseRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6164,12 +7107,24 @@ paths:
       operationId: listSales
       tags: [sales]
       summary: "Sales"
-      description: "Requires `sales.read`."
+      description: "Requires `sales.read`. `origin=work_order` keeps the sales that charge work orders (with `status=draft`: the work orders waiting for payment at the PDV); `q` matches the sale code, the work order reference or the customer name."
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/SaleStatus"
         - $ref: "#/components/parameters/LocationFilter"
+        - name: work_order_id
+          in: query
+          description: The sales of one work order.
+          schema: { type: string, format: uuid }
+        - name: origin
+          in: query
+          description: "`work_order`: only sales that charge work orders."
+          schema: { type: string, enum: [work_order] }
+        - name: q
+          in: query
+          description: Sale code, work order reference (code and plate) or customer name; case-insensitive.
+          schema: { type: string, maxLength: 80 }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:
@@ -6201,6 +7156,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SaleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6256,6 +7212,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SaleItemRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6289,6 +7246,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SaleItemPatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6315,6 +7273,7 @@ paths:
         - $ref: "#/components/parameters/SaleID"
         - $ref: "#/components/parameters/ItemID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6346,6 +7305,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CheckoutRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6362,6 +7322,402 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/sales/{saleID}/returns:
+    get:
+      operationId: listSaleReturns
+      tags: [sales]
+      summary: Returns of a sale
+      description: "Requires `sales.read`. Oldest first, with the returned items."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SaleID"
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaleReturnList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: createSaleReturn
+      tags: [sales]
+      summary: Return part of a completed sale
+      description: "Requires `sales.cancel` and an `Idempotency-Key` (retrying returns the same return with 200). Chosen items and quantities (up to what is left to return) go back to their storage places; the refund is the proportional value of each line, discounts included, paid in cash from an open cash session (`cash_session_id`) or from an active bank/wallet account (`account_id`). A sale with returns can no longer be cancelled (409 sale_has_returns). Issue the NF-e de devolução with POST /sale-returns/{returnID}/nfe."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SaleID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaleReturnRequest"
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: Created.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaleReturn"
+        "200":
+          description: Replayed (same Idempotency-Key).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaleReturn"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/work-orders/{workOrderID}/returns:
+    get:
+      operationId: listWorkOrderReturns
+      tags: [workorders]
+      summary: Part returns of a work order
+      description: "Requires `workorders.read` and access to the store. Oldest first, with the returned parts."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: workOrderID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderReturnList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: createWorkOrderReturn
+      tags: [workorders]
+      summary: Return parts of a delivered work order
+      description: "Requires `workorders.close` and an `Idempotency-Key` (retrying returns the same return with 200). Approved or done catalogue part lines, up to what is left to return, go back to their storage places; the refund is the proportional line value, paid in cash from an open session (`cash_session_id`), from an active bank/wallet account (`account_id`) or as customer credit (`credit`). Issue the NF-e de devolução with POST /work-order-returns/{returnID}/nfe."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: workOrderID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkOrderReturnRequest"
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: Created.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderReturn"
+        "200":
+          description: Replayed (same Idempotency-Key).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderReturn"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/work-order-returns/{returnID}/nfe:
+    post:
+      operationId: issueWorkOrderReturnNFe
+      tags: [fiscal]
+      summary: Issue the NF-e de devolução of returned work order parts
+      description: "Requires `fiscal.issue`. Same rules as the sale return NF-e, referencing the authorized parts invoice (NFC-e or NF-e) of the work order (409 no_referenced_invoice otherwise)."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: The document.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocument"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: Focus NFe rejected the token.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/tenants/{tenantID}/work-order-returns/{returnID}/fiscal-documents:
+    get:
+      operationId: listWorkOrderReturnFiscalDocuments
+      tags: [fiscal]
+      summary: Fiscal documents of a work order return
+      description: "Requires `fiscal.read` and access to the store. Newest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocumentList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenantID}/supplier-invoices/{invoiceID}/returns:
+    get:
+      operationId: listSupplierReturns
+      tags: [purchasing]
+      summary: Returns of a purchase invoice to the supplier
+      description: "Requires `purchasing.read` and access to the store. Oldest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: invoiceID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupplierReturnList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      operationId: createSupplierReturn
+      tags: [purchasing]
+      summary: Return items of a confirmed purchase invoice to the supplier
+      description: "Requires `purchasing.receive` and an `Idempotency-Key` (retrying returns the same return with 200). Matched lines, in the supplier's units and up to what is left, leave the invoice's storage place (supplier units x unit factor); the proportional line value becomes a receivable from the supplier due in 30 days. Issue the NF-e de devolução with POST /supplier-returns/{returnID}/nfe."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: invoiceID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupplierReturnRequest"
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: Created.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupplierReturn"
+        "200":
+          description: Replayed (same Idempotency-Key).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupplierReturn"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/tenants/{tenantID}/supplier-returns/{returnID}/nfe:
+    post:
+      operationId: issueSupplierReturnNFe
+      tags: [fiscal]
+      summary: Issue the NF-e de devolução de compra
+      description: "Requires `fiscal.issue`. NF-e de saída (finalidade 4) to the supplier referencing the supplier's NF-e, CFOP 5202 (5411 for goods under tax substitution; 6xxx to another state), no payment. The supplier needs CNPJ and an address. Asynchronous; one live NF-e per return (409 return_invoice_exists)."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: The document.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocument"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: Focus NFe rejected the token.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/tenants/{tenantID}/supplier-returns/{returnID}/fiscal-documents:
+    get:
+      operationId: listSupplierReturnFiscalDocuments
+      tags: [fiscal]
+      summary: Fiscal documents of a supplier return
+      description: "Requires `fiscal.read` and access to the store. Newest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocumentList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenantID}/sale-returns/{returnID}/nfe:
+    post:
+      operationId: issueSaleReturnNFe
+      tags: [fiscal]
+      summary: Issue the NF-e de devolução of a sale return
+      description: "Requires `fiscal.issue`. NF-e de entrada (finalidade 4) referencing the authorized NFC-e or NF-e of the sale (409 no_referenced_invoice otherwise), with the returned items and return CFOPs (5102→1202, 5405→1411, 2xxx from another state). The customer needs CPF or CNPJ and an address. Asynchronous: usually `processing`, checked every minute and on refresh. One live NF-e per return (409 return_invoice_exists)."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
+        "201":
+          description: The document.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocument"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: Focus NFe rejected the token.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/tenants/{tenantID}/sale-returns/{returnID}/fiscal-documents:
+    get:
+      operationId: listSaleReturnFiscalDocuments
+      tags: [fiscal]
+      summary: Fiscal documents of a sale return
+      description: "Requires `fiscal.read` and access to the sale's store. Newest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: returnID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiscalDocumentList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenantID}/sales/{saleID}/cancel:
     post:
       operationId: cancelSale
@@ -6379,6 +7735,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SaleCancelRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6580,6 +7937,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StockMinimumRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6606,6 +7964,7 @@ paths:
         - $ref: "#/components/parameters/StockLocationID"
         - $ref: "#/components/parameters/ProductID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -6669,6 +8028,7 @@ paths:
           text/csv:
             schema: { type: string }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6728,6 +8088,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StatementMatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6761,6 +8122,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StatementEntryRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6788,6 +8150,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/LineID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6812,6 +8175,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/LineID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6868,6 +8232,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WarrantyVoidRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -6923,6 +8288,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WarrantyClaimRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -6956,6 +8322,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WarrantyClaimUpdate"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7010,6 +8377,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ServiceCampaignRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7036,6 +8404,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/CampaignID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7060,6 +8429,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/CampaignID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7114,6 +8484,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CampaignVehiclesRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7148,6 +8519,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CampaignVehicleStatusRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -7219,6 +8591,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ConsentRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7251,6 +8624,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ConsentRevokeRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7329,6 +8703,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ServiceReminderRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7355,6 +8730,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/ReminderID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -7371,6 +8747,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/ReminderID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -7393,6 +8770,7 @@ paths:
             schema:
               $ref: "#/components/schemas/DispatchRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7420,6 +8798,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/CampaignID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7490,6 +8869,7 @@ paths:
             schema:
               $ref: "#/components/schemas/TenantFeatures"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7546,6 +8926,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleUnitRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7601,6 +8982,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleUnitPatch"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7633,6 +9015,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleCostRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7665,6 +9048,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleTransferRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7719,6 +9103,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleAppraisalRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7774,6 +9159,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleReservationRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7801,6 +9187,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/ReservationID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7853,6 +9240,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleSaleRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -7903,6 +9291,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/SaleID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7933,6 +9322,7 @@ paths:
             schema:
               $ref: "#/components/schemas/VehicleSaleCancelRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -7987,6 +9377,7 @@ paths:
             schema:
               $ref: "#/components/schemas/BrandingRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -8025,6 +9416,31 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+  /api/v1/tenants/{tenantID}/customers/{partyID}/credit:
+    get:
+      operationId: getCustomerCredit
+      tags: [sales]
+      summary: Credit balance of a customer
+      description: "Requires `sales.read`. Credit comes from returns refunded as credit (`refund_method: credit`) and goes out when the customer pays with `customer_credit` at the PDV; cancelling such a sale gives it back. Balance and the latest 100 entries."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: partyID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerCredit"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/tenants/{tenantID}/customers/{partyID}/locations:
     get:
       operationId: listCustomerLocations
@@ -8060,6 +9476,7 @@ paths:
         - $ref: "#/components/parameters/PartyID"
         - $ref: "#/components/parameters/LocationID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -8083,6 +9500,7 @@ paths:
         - $ref: "#/components/parameters/PartyID"
         - $ref: "#/components/parameters/LocationID"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "200":
           description: OK.
           headers:
@@ -8113,6 +9531,7 @@ paths:
             schema:
               $ref: "#/components/schemas/CustomerShareRequest"
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "201":
           description: OK.
           headers:
@@ -8161,6 +9580,7 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - { name: shareID, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        "402": { $ref: "#/components/responses/SubscriptionRequired" }
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -8901,6 +10321,24 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    SubscriptionRequired:
+      description: "The tenant's license (trial or paid period) has ended: the tenant is read-only until it subscribes (`subscription_required`)."
+      headers:
+        X-Request-ID:
+          $ref: "#/components/headers/RequestID"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadGateway:
+      description: "The payment provider did not accept the request (`payment_provider_error`)."
+      headers:
+        X-Request-ID:
+          $ref: "#/components/headers/RequestID"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     ServiceUnavailable:
       description: A required dependency is unavailable.
       headers:
@@ -8914,7 +10352,7 @@ components:
     MyMembership:
       type: object
       additionalProperties: false
-      required: [tenant_id, user_id, membership_id, roles, permissions, access_all_locations, locations, features, customer_sharing, can_offer_store_credit, license_plan, licensed_features, support_until]
+      required: [tenant_id, user_id, membership_id, roles, permissions, access_all_locations, locations, features, customer_sharing, can_offer_store_credit, license_plan, licensed_features, support_until, license_expires_on, read_only]
       properties:
         tenant_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
@@ -8946,6 +10384,8 @@ components:
         licensed_features: { type: array, items: { type: string }, description: "Optional modules the license plan includes; features is already limited to these." }
         can_offer_store_credit: { type: boolean, description: "One of the member's roles is in the tenant's store_credit_roles: the point of sale may offer store credit (crediário)." }
         support_until: { type: [string, "null"], format: date-time, description: "Set during a platform administrator's read-only support access (membership_id is the nil UUID then)." }
+        license_expires_on: { type: [string, "null"], format: date, description: "Last day of the trial or of the paid period plus grace days (null = no expiry)." }
+        read_only: { type: boolean, description: "The license ended: only reading, exporting and subscribing work (writes answer 402 subscription_required)." }
     ShareVehicle:
       type: object
       additionalProperties: false
@@ -9257,6 +10697,110 @@ components:
         reason: { type: string }
         started_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
+    BillingPlan:
+      type: string
+      enum: [basic, pro, enterprise]
+    BillingPlanRequest:
+      type: object
+      additionalProperties: false
+      required: [plan]
+      properties:
+        plan: { $ref: "#/components/schemas/BillingPlan" }
+    BillingURL:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+    BillingPlanOffer:
+      type: object
+      additionalProperties: false
+      required: [plan, monthly_price, included_locations, extra_location_price, extra_locations, monthly_total]
+      properties:
+        plan: { $ref: "#/components/schemas/LicensePlan" }
+        monthly_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        included_locations: { type: integer }
+        extra_location_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        extra_locations: { type: integer, description: "Active stores beyond the included ones." }
+        monthly_total: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+    BillingSubscription:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, status, plan, extra_locations, current_period_end, cancel_at_period_end, paid_through, updated_at]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [none, incomplete, incomplete_expired, trialing, active, past_due, canceled, unpaid, paused]
+          description: "Stripe subscription status (`none` = never subscribed). `past_due`: a renewal is not paid yet; the tenant keeps working until `paid_through` plus the grace days."
+        plan: { oneOf: [{ $ref: "#/components/schemas/BillingPlan" }, { type: "null" }] }
+        extra_locations: { type: integer }
+        current_period_end: { type: [string, "null"], format: date-time }
+        cancel_at_period_end: { type: boolean }
+        paid_through: { type: [string, "null"], format: date, description: "End of the period covered by the last paid invoice." }
+        updated_at: { type: [string, "null"], format: date-time }
+    BillingSubscriptionList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BillingSubscription" }
+    BillingStatus:
+      type: object
+      additionalProperties: false
+      required: [license_plan, license_expires_on, days_left, read_only, is_demo, active_locations, grace_days, subscription, plans, available, can_manage, survey_answered_at]
+      properties:
+        license_plan: { $ref: "#/components/schemas/LicensePlan" }
+        license_expires_on: { type: [string, "null"], format: date, description: "Last day of the trial or of the paid period plus grace (null = no expiry)." }
+        days_left: { type: [integer, "null"] }
+        read_only: { type: boolean }
+        is_demo: { type: boolean }
+        active_locations: { type: integer }
+        grace_days: { type: integer }
+        subscription: { $ref: "#/components/schemas/BillingSubscription" }
+        plans:
+          type: array
+          items: { $ref: "#/components/schemas/BillingPlanOffer" }
+        available: { type: boolean }
+        can_manage: { type: boolean, description: "The caller holds `billing.manage`." }
+        survey_answered_at: { type: [string, "null"], format: date-time, description: "When the caller last answered the trial survey." }
+    BillingSurveyRequest:
+      type: object
+      additionalProperties: false
+      required: [rating]
+      properties:
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        missing: { type: string, maxLength: 1000 }
+        wants_contact: { type: boolean }
+    BillingLead:
+      type: object
+      additionalProperties: false
+      required: [id, tenant_id, user_id, rating, missing, wants_contact, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        missing: { type: [string, "null"] }
+        wants_contact: { type: boolean }
+        created_at: { type: string, format: date-time }
+    BillingLeadList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BillingLead" }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+    WebhookReceived:
+      type: object
+      additionalProperties: false
+      required: [received]
+      properties:
+        received: { type: boolean }
     PlatformPlan:
       type: object
       additionalProperties: false
@@ -9284,16 +10828,54 @@ components:
     IntelligenceEffectiveness:
       type: object
       additionalProperties: false
-      required: [days, items, acted_potential_value]
+      required: [days, items, acted_potential_value, realized_revenue, dismiss_reasons, weekly, learning_enabled, learning]
       properties:
         days: { type: integer }
         acted_potential_value: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        realized_revenue:
+          type: string
+          pattern: "^-?[0-9]+(\\.[0-9]+)?$"
+          description: "Delivered work orders and completed sales of the same customer (or vehicle) within 30 days after the staff accepted or resolved an opportunity."
+        dismiss_reasons:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, reason, count]
+            properties:
+              type: { type: string }
+              reason: { type: string, enum: [not_applicable, already_served, wrong_data, no_interest, other, unspecified] }
+              count: { type: integer }
+        learning_enabled: { type: boolean }
+        learning:
+          type: array
+          description: "Decisions of the last 180 days per type (all stores) and the ranking factor they give (0.75 to 1.25 with 5+ decisions; 1 when learning is off)."
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, acted, dismissed, factor]
+            properties:
+              type: { type: string }
+              acted: { type: integer }
+              dismissed: { type: integer }
+              factor: { type: number }
+        weekly:
+          type: array
+          description: "Opportunities detected per week (week starting on Monday) and how many were acted on."
+          items:
+            type: object
+            additionalProperties: false
+            required: [week_start, detected, acted]
+            properties:
+              week_start: { type: string, format: date }
+              detected: { type: integer }
+              acted: { type: integer }
         items:
           type: array
           items:
             type: object
             additionalProperties: false
-            required: [category, type, detected, open, accepted, resolved, dismissed, expired, potential_value]
+            required: [category, type, detected, open, accepted, resolved, dismissed, expired, potential_value, converted, realized_revenue]
             properties:
               category: { type: string, enum: [service, customer, sales, business] }
               type: { type: string }
@@ -9304,6 +10886,8 @@ components:
               dismissed: { type: integer }
               expired: { type: integer }
               potential_value: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              converted: { type: integer, description: "Acted opportunities with real revenue within 30 days." }
+              realized_revenue: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
     FiscalDocument:
       type: object
       additionalProperties: false
@@ -9311,7 +10895,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         kind: { type: string, enum: [nfce, nfse, nfe] }
-        source_type: { type: string, enum: [sale, work_order] }
+        source_type: { type: string, enum: [sale, work_order, sale_return, work_order_return, supplier_return] }
         source_id: { type: string, format: uuid }
         environment: { type: string, enum: [homologation, production] }
         status: { type: string, enum: [processing, authorized, rejected, cancelled, error] }
@@ -9345,7 +10929,7 @@ components:
       additionalProperties: false
       required: [environment, has_token_homologation, has_token_production, allow_production, nfce_enabled, nfce_series, pdv_default_fiscal,
                  nfse_enabled, nfse_series, nfse_next_number_homologation, nfse_next_number_production, nfse_service_code, nfse_municipal_code,
-                 nfse_nbs_code, nfse_simples_regime, nfse_send_reform, nfse_ibs_cbs_cst, nfse_ibs_cbs_class, wo_parts_enabled, nfe_series]
+                 nfse_nbs_code, nfse_simples_regime, nfse_send_reform, nfse_ibs_cbs_cst, nfse_ibs_cbs_class, wo_parts_enabled, nfe_series, nfe_enabled]
       properties:
         environment: { type: string, enum: [homologation, production] }
         has_token_homologation: { type: boolean }
@@ -9367,6 +10951,7 @@ components:
         nfse_ibs_cbs_class: { type: string, description: "IBS/CBS tax classification (cClassTrib, 6 digits)." }
         wo_parts_enabled: { type: boolean, description: "Issue the parts invoice of work orders with the NFS-e: NFC-e for people (or no document), NF-e for companies." }
         nfe_series: { type: integer, description: "NF-e (model 55) series (1 to 999)." }
+        nfe_enabled: { type: boolean, description: "NF-e at the PDV: the cashier chooses NFC-e or NF-e for a fiscal sale." }
     FiscalSettingsRequest:
       type: object
       additionalProperties: false
@@ -9390,6 +10975,7 @@ components:
         nfse_ibs_cbs_class: { type: string, pattern: "^[0-9]{6}$" }
         wo_parts_enabled: { type: boolean, description: "Absent keeps the current value." }
         nfe_series: { type: integer, minimum: 1, maximum: 999, description: "Absent keeps the current value." }
+        nfe_enabled: { type: boolean, description: "Absent keeps the current value." }
     OkResult:
       type: object
       additionalProperties: false
@@ -9406,10 +10992,12 @@ components:
         origin: { type: integer, minimum: 0, maximum: 8 }
         pis_situation: { type: string, pattern: "^[0-9]{2}$" }
         cofins_situation: { type: string, pattern: "^[0-9]{2}$" }
+        cest: { type: [string, "null"], description: "CEST (7 digits) for goods under tax substitution; absent or empty means none." }
+        cfop_interstate: { type: [string, "null"], description: "CFOP for customers in another state (6xxx); absent or empty turns the CFOP 5xxx into 6xxx." }
     ProductTaxProfile:
       type: object
       additionalProperties: false
-      required: [product_id, cfop, icms_situation, origin, pis_situation, cofins_situation, custom]
+      required: [product_id, cfop, icms_situation, origin, pis_situation, cofins_situation, cest, cfop_interstate, custom]
       properties:
         product_id: { type: string, format: uuid }
         cfop: { type: string }
@@ -9417,6 +11005,8 @@ components:
         origin: { type: integer }
         pis_situation: { type: string }
         cofins_situation: { type: string }
+        cest: { type: [string, "null"] }
+        cfop_interstate: { type: [string, "null"] }
         custom: { type: boolean, description: "False when the defaults are shown." }
     PlatformAIInsights:
       type: object
@@ -9610,7 +11200,8 @@ components:
         commercial_potential: { type: number, minimum: 0, maximum: 1 }
         data_confidence: { type: number, minimum: 0, maximum: 1 }
         urgency: { type: number, minimum: 0, maximum: 1 }
-        scoring_version: { type: integer }
+        scoring_version: { type: integer, description: "2: weighted score x learning_factor." }
+        learning_factor: { type: number, minimum: 0.5, maximum: 1.5, description: "Multiplier from the workshop's feedback on this type (1 = neutral)." }
         potential_value:
           type: [string, "null"]
           pattern: "^-?[0-9]+(\\.[0-9]+)?$"
@@ -9641,6 +11232,7 @@ components:
         inactive_after_days: { type: integer, minimum: 30, maximum: 730, description: "Customer without visits for this long is inactive (default 180)." }
         stale_stock_days: { type: integer, minimum: 30, maximum: 730, description: "Stock without movement for this long is stale (default 90)." }
         dismiss_cooldown_days: { type: integer, minimum: 1, maximum: 365, description: "A dismissed or resolved finding is not recreated for this long (default 30)." }
+        learn_from_feedback: { type: boolean, description: "The ranking learns from the staff's decisions per type (default true). Optional in PUT: absent keeps the current value." }
     MaintenanceInterval:
       type: object
       additionalProperties: false
@@ -10500,6 +12092,7 @@ components:
         account_id: { type: string, format: uuid }
         active: { type: boolean }
         open_session_id: { type: [string, "null"], format: uuid }
+        has_sessions: { type: boolean, description: "True once the register was opened; only registers without sessions can be deleted." }
     CashRegisterList:
       type: object
       additionalProperties: false
@@ -10551,6 +12144,18 @@ components:
         expected_amount: { type: [string, "null"], pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
         difference: { type: [string, "null"], pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
         movements: { type: array, items: { $ref: "#/components/schemas/CashMovement" } }
+        by_method:
+          type: array
+          description: "cash.adjust only (closing stays blind). Per payment method: expected so far while open; expected, counted and difference after the close. Cash first."
+          items:
+            type: object
+            additionalProperties: false
+            required: [method, expected, counted, difference]
+            properties:
+              method: { type: string, enum: [cash, pix, debit_card, credit_card, store_credit, customer_credit] }
+              expected: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              counted: { type: [string, "null"], pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              difference: { type: [string, "null"], pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
     CashSessionList:
       type: object
       additionalProperties: false
@@ -10572,17 +12177,238 @@ components:
       additionalProperties: false
       required: [counted_amount]
       properties:
-        counted_amount: { type: [string, number] }
+        counted_amount: { type: [string, number], description: "Cash counted in the drawer." }
         notes: { type: [string, "null"] }
+        counts:
+          type: array
+          maxItems: 4
+          description: "Counted amount of the other payment methods (Pix, card receipts, store credit slips). Only the cash difference goes to the ledger; the others are kept as a conference."
+          items:
+            type: object
+            additionalProperties: false
+            required: [method, counted_amount]
+            properties:
+              method: { type: string, enum: [pix, debit_card, credit_card, store_credit] }
+              counted_amount: { type: [string, number] }
+    CustomerCredit:
+      type: object
+      additionalProperties: false
+      required: [balance, entries]
+      properties:
+        balance: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        entries:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, amount, source_type, source_id, note, created_at]
+            properties:
+              id: { type: string, format: uuid }
+              amount: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              source_type: { type: string, enum: [sale_return, sale, sale_cancel, work_order_return] }
+              source_id: { type: string, format: uuid }
+              note: { type: [string, "null"] }
+              created_at: { type: string, format: date-time }
+    WorkOrderReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [reason, refund_method, items]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500 }
+        refund_method: { type: string, enum: [cash, account, credit] }
+        cash_session_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [work_order_item_id, quantity]
+            properties:
+              work_order_item_id: { type: string, format: uuid }
+              quantity: { type: [string, number] }
+    WorkOrderReturn:
+      type: object
+      additionalProperties: false
+      required: [id, work_order_id, reason, refund_method, refund_account_id, cash_session_id, total, created_at, items]
+      properties:
+        id: { type: string, format: uuid }
+        work_order_id: { type: string, format: uuid }
+        reason: { type: string }
+        refund_method: { type: string, enum: [cash, account, credit] }
+        refund_account_id: { type: [string, "null"], format: uuid }
+        cash_session_id: { type: [string, "null"], format: uuid }
+        total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        created_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [work_order_item_id, product_id, sku, description, quantity, unit_price, line_total]
+            properties:
+              work_order_item_id: { type: string, format: uuid }
+              product_id: { type: string, format: uuid }
+              sku: { type: string }
+              description: { type: string }
+              quantity: { type: string }
+              unit_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              line_total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+    WorkOrderReturnList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/WorkOrderReturn" } }
+        next_cursor: { type: [string, "null"] }
+    FiscalLicense:
+      type: object
+      additionalProperties: false
+      required: [prices, stores]
+      properties:
+        prices:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, monthly_price, included_notes, extra_note_price]
+            properties:
+              kind: { type: string, enum: [nfce, nfe, nfse] }
+              monthly_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              included_notes: { type: integer, minimum: 0, maximum: 1000000 }
+              extra_note_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        stores:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [location_id, nfce, nfe, nfse]
+            properties:
+              location_id: { type: string, format: uuid }
+              name: { type: string }
+              nfce: { type: boolean }
+              nfe: { type: boolean }
+              nfse: { type: boolean }
+              nfce_used: { type: integer }
+              nfe_used: { type: integer }
+              nfse_used: { type: integer }
+        month_amount: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$", description: "Read only: this month's fiscal amount." }
+    SupplierReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [reason, items]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [invoice_item_id, quantity]
+            properties:
+              invoice_item_id: { type: string, format: uuid }
+              quantity: { type: [string, number], description: "In the supplier's units." }
+    SupplierReturn:
+      type: object
+      additionalProperties: false
+      required: [id, invoice_id, reason, total, created_at, items]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        reason: { type: string }
+        total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        created_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [invoice_item_id, product_id, sku, description, quantity, line_total]
+            properties:
+              invoice_item_id: { type: string, format: uuid }
+              product_id: { type: string, format: uuid }
+              sku: { type: string }
+              description: { type: string }
+              quantity: { type: string }
+              line_total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+    SupplierReturnList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SupplierReturn" } }
+        next_cursor: { type: [string, "null"] }
+    SaleReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [reason, refund_method, items]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500 }
+        refund_method: { type: string, enum: [cash, account, credit] }
+        cash_session_id: { type: string, format: uuid, description: "Required for cash: an open session at an accessible store." }
+        account_id: { type: string, format: uuid, description: "Required for account: an active bank or digital wallet account." }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [sale_item_id, quantity]
+            properties:
+              sale_item_id: { type: string, format: uuid }
+              quantity: { type: [string, number] }
+    SaleReturn:
+      type: object
+      additionalProperties: false
+      required: [id, sale_id, reason, refund_method, refund_account_id, cash_session_id, total, created_at, items]
+      properties:
+        id: { type: string, format: uuid }
+        sale_id: { type: string, format: uuid }
+        reason: { type: string }
+        refund_method: { type: string, enum: [cash, account, credit] }
+        refund_account_id: { type: [string, "null"], format: uuid }
+        cash_session_id: { type: [string, "null"], format: uuid }
+        total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        created_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [sale_item_id, product_id, sku, description, quantity, unit_price, line_total]
+            properties:
+              sale_item_id: { type: string, format: uuid }
+              product_id: { type: string, format: uuid }
+              sku: { type: string }
+              description: { type: string }
+              quantity: { type: string }
+              unit_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+              line_total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+    SaleReturnList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SaleReturn" } }
+        next_cursor: { type: [string, "null"] }
     SaleItem:
       type: object
       additionalProperties: false
-      required: [id, position, product_id, sku, stock_location_id, description, quantity, unit_price, discount, line_total]
+      required: [id, position, product_id, line_kind, sku, stock_location_id, description, quantity, unit_price, discount, line_total]
       properties:
         id: { type: string, format: uuid }
         position: { type: integer }
-        product_id: { type: string, format: uuid }
-        sku: { type: string }
+        product_id: { type: [string, "null"], format: uuid, description: "Null for work order lines without a product (labour, free-typed lines)." }
+        line_kind:
+          type: string
+          enum: [product, part, labor, service, fee]
+          description: "`product`: PDV line (stock moves at checkout). The others are work order lines, frozen and already handled in stock by the work order."
+        sku: { type: string, description: "Empty when the line has no product." }
         stock_location_id: { type: [string, "null"], format: uuid }
         description: { type: string }
         quantity: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
@@ -10609,7 +12435,7 @@ components:
     Sale:
       type: object
       additionalProperties: false
-      required: [id, code, location_id, party_id, party_name, seller_membership_id, status, subtotal, discount_total, total, notes, cash_session_id, completed_at, cancelled_at, cancel_reason, version, created_at]
+      required: [id, code, location_id, party_id, party_name, seller_membership_id, status, subtotal, discount_total, total, notes, cash_session_id, completed_at, cancelled_at, cancel_reason, work_order_id, reference, version, created_at]
       properties:
         id: { type: string, format: uuid }
         code: { type: string }
@@ -10626,6 +12452,11 @@ components:
         completed_at: { type: [string, "null"], format: date-time }
         cancelled_at: { type: [string, "null"], format: date-time }
         cancel_reason: { type: [string, "null"] }
+        work_order_id:
+          type: [string, "null"]
+          format: uuid
+          description: "Set when the sale charges a completed work order: its lines cannot change, the draft cannot be abandoned and items are returned through the work order; cancelling the paid sale reverses the money and opens a new draft."
+        reference: { type: [string, "null"], description: "Work order reference for the PDV search, e.g. \"OS SP01-000004 · DEM3D44\"." }
         items: { type: array, items: { $ref: "#/components/schemas/SaleItem" } }
         payments: { type: array, items: { $ref: "#/components/schemas/SalePayment" } }
         version: { type: integer }
@@ -10651,7 +12482,7 @@ components:
       required: [product_id, quantity]
       properties:
         product_id: { type: string, format: uuid }
-        stock_location_id: { type: [string, "null"], format: uuid }
+        stock_location_id: { type: [string, "null"], format: uuid, description: "Storage place of a stock-tracked product; when absent, the default (or first active) place of the sale's store." }
         quantity: { type: [string, number] }
         unit_price: { type: [string, number, "null"] }
         discount: { type: [string, number] }
@@ -10667,7 +12498,7 @@ components:
       additionalProperties: false
       required: [method, amount]
       properties:
-        method: { type: string, enum: [cash, pix, debit_card, credit_card, store_credit] }
+        method: { type: string, enum: [cash, pix, debit_card, credit_card, store_credit, customer_credit] }
         amount: { type: string }
         installments: { type: integer }
         account_id: { type: string, format: uuid }
@@ -10751,10 +12582,11 @@ components:
     FinancialCategory:
       type: object
       additionalProperties: false
-      required: [id, parent_id, name, direction, system_code, active]
+      required: [id, parent_id, code, name, direction, system_code, active]
       properties:
         id: { type: string, format: uuid }
         parent_id: { type: [string, "null"], format: uuid }
+        code: { type: [string, "null"], description: "Accounting-style code of the chart of accounts, e.g. 4.3.1 (unique per tenant)." }
         name: { type: string }
         direction: { type: string, enum: [income, expense] }
         system_code: { type: [string, "null"] }
@@ -10774,12 +12606,15 @@ components:
         name: { type: string }
         direction: { type: string, enum: [income, expense] }
         parent_id: { type: [string, "null"], format: uuid }
+        code: { type: [string, "null"], pattern: "^[0-9]{1,3}(\\.[0-9]{1,3}){0,4}$" }
     FinancialCategoryPatchRequest:
       type: object
       additionalProperties: false
       properties:
         name: { type: string }
         active: { type: boolean }
+        code: { type: [string, "null"], pattern: "^[0-9]{1,3}(\\.[0-9]{1,3}){0,4}$" }
+        parent_id: { type: [string, "null"], format: uuid, description: "Move under another category of the same direction (null: top level)." }
     FinancialTransaction:
       type: object
       additionalProperties: false
@@ -10844,7 +12679,7 @@ components:
     FinancialPayment:
       type: object
       additionalProperties: false
-      required: [id, account_id, amount, interest, fine, discount, fee, paid_on, notes, transaction_id, reversed_at, created_at]
+      required: [id, account_id, amount, interest, fine, discount, fee, paid_on, notes, transaction_id, method, reversed_at, created_at]
       properties:
         id: { type: string, format: uuid }
         account_id: { type: string, format: uuid }
@@ -10855,7 +12690,8 @@ components:
         fee: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
         paid_on: { type: string, format: date }
         notes: { type: [string, "null"] }
-        transaction_id: { type: string, format: uuid }
+        transaction_id: { type: [string, "null"], format: uuid, description: "Null for card payments of customer receivables (they became receivables from the acquirer)." }
+        method: { type: [string, "null"], enum: [cash, pix, debit_card, credit_card, null], description: "How a customer receivable was taken (null: plain transfer into the account)." }
         reversed_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
     FinancialTitle:
@@ -10908,14 +12744,20 @@ components:
     PaymentRequest:
       type: object
       additionalProperties: false
-      required: [account_id, amount, paid_on]
+      required: [amount, paid_on]
       properties:
-        account_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid, description: "Required except for method=cash (the session's cash account is used)." }
         amount: { type: string }
         interest: { type: string }
         fine: { type: string }
         discount: { type: string }
         fee: { type: string, description: "Card acquirer fee withheld (acquirer receivables only; defaults to the expected fee). Posted as a card_fees expense." }
+        method:
+          type: string
+          enum: [cash, pix, debit_card, credit_card]
+          description: "Customer receivables only, like a PDV payment without store credit: cash needs cash_session_id (the account comes from the session; a receipt movement goes into the register), pix needs a bank or digital wallet account_id, cards need a card acquirer account_id and become receivables from the acquirer with its fee and settlement days (no ledger entry until the acquirer pays). Omit for a plain transfer into account_id."
+        cash_session_id: { type: string, format: uuid, description: "Open cash session for method=cash." }
+        installments: { type: integer, minimum: 1, maximum: 12, description: "Credit card installments (default 1)." }
         paid_on: { type: string, format: date }
         notes: { type: [string, "null"] }
     FinanceSummary:
@@ -11438,8 +13280,8 @@ components:
         version: { type: integer, minimum: 1 }
         status: { type: string }
         reason: { type: [string, "null"] }
-        due_date: { type: [string, "null"], format: date, description: "Work orders: first due date of the receivable created on delivery (default today)." }
-        installments: { type: integer, minimum: 0, maximum: 24, description: "Work orders: monthly installments of that receivable (default 1)." }
+        due_date: { type: [string, "null"], format: date, description: "Ignored since 0.52.0: a completed work order is charged at the PDV (its sale), not as a receivable." }
+        installments: { type: integer, minimum: 0, maximum: 24, description: "Ignored since 0.52.0 (see due_date)." }
     InspectionTemplateItem:
       type: object
       additionalProperties: false
@@ -11814,9 +13656,10 @@ components:
     PublicWorkOrder:
       type: object
       additionalProperties: false
-      required: [tenant_name, code, vehicle_plate, status, items, items_total, approved_total, expires_at]
+      required: [tenant_name, slug, code, vehicle_plate, status, items, items_total, approved_total, expires_at]
       properties:
         tenant_name: { type: string }
+        slug: { type: string, description: "Workshop address; the page shows its brand." }
         code: { type: string }
         vehicle_plate: { type: [string, "null"] }
         status: { type: string }
@@ -12381,6 +14224,61 @@ components:
           type: string
         issue:
           type: string
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, full_name, password]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+        full_name:
+          type: string
+          minLength: 1
+          maxLength: 180
+        password:
+          $ref: "#/components/schemas/NewPassword"
+    ProductTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [audience]
+      properties:
+        audience:
+          type: string
+          enum: [clube-kz]
+    ProductToken:
+      type: object
+      additionalProperties: false
+      required: [token_type, token, audience, expires_at]
+      properties:
+        token_type:
+          const: Bearer
+        token:
+          type: string
+          description: Compact JWT signed with ES256.
+        audience:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    JWKS:
+      type: object
+      additionalProperties: false
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kty, crv, alg, use, kid, x, "y"]
+            properties:
+              kty: { const: EC }
+              crv: { const: P-256 }
+              alg: { const: ES256 }
+              use: { const: sig }
+              kid: { type: string }
+              x: { type: string }
+              "y": { type: string }
     Email:
       type: string
       format: email
@@ -12419,6 +14317,7 @@ components:
       required: [email]
       properties:
         email: { $ref: "#/components/schemas/Email" }
+        slug: { type: string, maxLength: 63, description: "Workshop of the sign-in page that asked; the e-mail carries its brand (the sender stays the platform)." }
     ResetPasswordRequest:
       type: object
       additionalProperties: false
@@ -12504,7 +14403,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [tenant, sales_total, sales_count, work_orders, active_members, daily_sales, locations, monthly_revenue]
+            required: [tenant, sales_total, sales_count, work_orders, active_members, daily_sales, locations, monthly_revenue, fiscal_revenue]
             properties:
               tenant: { $ref: "#/components/schemas/Tenant" }
               sales_total: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
@@ -12512,7 +14411,8 @@ components:
               work_orders: { type: integer }
               active_members: { type: integer }
               locations: { type: integer, description: "Active locations." }
-              monthly_revenue: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$", description: "What the tenant pays per month: plan price + extra locations; 0 for trial, expired or inactive." }
+              monthly_revenue: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$", description: "What the tenant pays per month: plan price + extra locations (0 for trial, expired or inactive) + fiscal_revenue." }
+              fiscal_revenue: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$", description: "Fiscal document licenses this month: per released store and kind, the fixed price plus authorized notes above the included ones x extra note price." }
               daily_sales:
                 type: array
                 items:
@@ -12725,6 +14625,7 @@ components:
         slug: { type: string, minLength: 2, maxLength: 63, pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" }
         timezone: { $ref: "#/components/schemas/Timezone" }
         owner_email: { $ref: "#/components/schemas/Email" }
+        trial_days: { type: integer, minimum: 1, maximum: 90, default: 14, description: "Length of the trial; the tenant becomes read-only after it unless it subscribes." }
     CreateTenantResponse:
       type: object
       additionalProperties: false
