@@ -873,7 +873,7 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502":
+        "424":
           description: "The SMTP server or the WhatsApp API refused the message (code
             delivery_failed; the message explains why)."
           content:
@@ -953,7 +953,7 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502":
+        "424":
           description: "The SMTP server or the WhatsApp API refused the message (code
             delivery_failed; the message explains why)."
           content:
@@ -1040,7 +1040,7 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502":
+        "424":
           description: "The SMTP server or the WhatsApp API refused the message (code
             delivery_failed; the message explains why)."
           content:
@@ -1771,7 +1771,7 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
         "429": {$ref: "#/components/responses/TooManyRequests"}
-        "502": {$ref: "#/components/responses/BadGateway"}
+        "424": {$ref: "#/components/responses/BadGateway"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/tenants/{tenantID}/billing/portal:
     post:
@@ -1798,7 +1798,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502": {$ref: "#/components/responses/BadGateway"}
+        "424": {$ref: "#/components/responses/BadGateway"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/tenants/{tenantID}/billing/plan:
     put:
@@ -1834,7 +1834,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502": {$ref: "#/components/responses/BadGateway"}
+        "424": {$ref: "#/components/responses/BadGateway"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/tenants/{tenantID}/billing/survey:
     post:
@@ -2336,7 +2336,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502":
+        "424":
           description: The provider failed.
           headers:
             X-Request-ID:
@@ -2389,7 +2389,7 @@ paths:
                 $ref: "#/components/schemas/PlatformAIInsights"
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "502":
+        "424":
           description: The provider failed.
           headers:
             X-Request-ID:
@@ -2547,7 +2547,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token or failed.
           headers:
             X-Request-ID:
@@ -2650,7 +2650,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -2695,7 +2695,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -2766,7 +2766,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -2839,7 +2839,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -2879,7 +2879,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -2957,7 +2957,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "415": {$ref: "#/components/responses/UnsupportedMediaType"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe or SEFAZ refused the cancellation.
           headers:
             X-Request-ID:
@@ -7809,7 +7809,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -7950,7 +7950,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
@@ -8019,7 +8019,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "422": {$ref: "#/components/responses/ValidationFailed"}
-        "502":
+        "424":
           description: Focus NFe rejected the token.
           headers:
             X-Request-ID:
