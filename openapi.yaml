@@ -2170,7 +2170,7 @@ paths:
       operationId: getPlatformAISettings
       tags: [platform]
       summary: KZ Intelligence AI settings
-      description: "Platform administrators only. Generative AI is off until enabled here: provider (anthropic, openai or bedrock: Amazon Bedrock Converse API with a Bedrock API key and a model or inference profile id such as us.amazon.nova-lite-v1:0), model, API key (write-only, encrypted with SECRETS_KEY), license plans that get it, monthly platform budget, calls per tenant per month and token prices used for the cost estimate."
+      description: "Platform administrators only. Generative AI is off until enabled here: provider (anthropic, openai, vertex: Google Vertex AI Gemini with the server's Google Cloud service account and no key, or bedrock: Amazon Bedrock Converse API with a Bedrock API key and a model or inference profile id such as us.amazon.nova-lite-v1:0), model, API key (write-only, encrypted with SECRETS_KEY), license plans that get it, monthly platform budget, calls per tenant per month and token prices used for the cost estimate."
       security: [{ bearerAuth: [] }]
       responses:
         "200":
@@ -11185,7 +11185,8 @@ components:
       required: [enabled, provider, model, has_api_key, plans, monthly_budget_usd, max_calls_per_tenant_month, input_usd_per_mtok, output_usd_per_mtok, updated_at]
       properties:
         enabled: { type: boolean }
-        provider: { type: string, enum: [anthropic, openai, bedrock] }
+        provider: { type: string, enum: [anthropic, openai, bedrock, vertex] }
+        api_base: { type: [string, "null"], maxLength: 300, description: "Provider API address (https); null uses the server default. Required for vertex, e.g. https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi." }
         model: { type: string }
         has_api_key: { type: boolean }
         plans: { type: array, items: { $ref: "#/components/schemas/LicensePlan" } }
@@ -11200,7 +11201,8 @@ components:
       required: [enabled, provider, model, plans, monthly_budget_usd, max_calls_per_tenant_month, input_usd_per_mtok, output_usd_per_mtok]
       properties:
         enabled: { type: boolean }
-        provider: { type: string, enum: [anthropic, openai, bedrock] }
+        provider: { type: string, enum: [anthropic, openai, bedrock, vertex] }
+        api_base: { type: [string, "null"], maxLength: 300, description: "Provider API address (https); null uses the server default. Required for vertex, e.g. https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi." }
         model: { type: string, maxLength: 100 }
         api_key: { type: [string, "null"], maxLength: 400, description: "Write-only. Absent keeps, empty removes." }
         plans: { type: array, items: { $ref: "#/components/schemas/LicensePlan" } }

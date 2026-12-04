@@ -11609,7 +11609,10 @@ components:
         max_calls_per_tenant_month, input_usd_per_mtok, output_usd_per_mtok, updated_at]
       properties:
         enabled: {type: boolean}
-        provider: {type: string, enum: [anthropic, openai, bedrock]}
+        provider: {type: string, enum: [anthropic, openai, bedrock, vertex]}
+        api_base: {type: [string, "null"], maxLength: 300, description: "Provider
+            API address (https); null uses the server default. Required for vertex,
+            e.g. https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi."}
         model: {type: string}
         has_api_key: {type: boolean}
         plans: {type: array, items: {$ref: "#/components/schemas/LicensePlan"}}
@@ -11625,7 +11628,10 @@ components:
         input_usd_per_mtok, output_usd_per_mtok]
       properties:
         enabled: {type: boolean}
-        provider: {type: string, enum: [anthropic, openai, bedrock]}
+        provider: {type: string, enum: [anthropic, openai, bedrock, vertex]}
+        api_base: {type: [string, "null"], maxLength: 300, description: "Provider
+            API address (https); null uses the server default. Required for vertex,
+            e.g. https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi."}
         model: {type: string, maxLength: 100}
         api_key: {type: [string, "null"], maxLength: 400, description: "Write-only.
             Absent keeps, empty removes."}
