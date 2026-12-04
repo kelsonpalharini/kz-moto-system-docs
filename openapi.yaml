@@ -1565,12 +1565,88 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/platform/promotions:
+    get:
+      operationId: listPlatformPromotions
+      tags: [platform]
+      summary: Promotional prices
+      description: "Platform administrators only. Promotions by period: while one is active (active and today, São Paulo, within starts_on..ends_on), new subscriptions of its plan (or of every plan) get its prices and keep them. When two overlap, the newest wins."
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Promotions, newest first.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformPromotionList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createPlatformPromotion
+      tags: [platform]
+      summary: Create a promotional price
+      description: "Platform administrators only."
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformPromotionRequest"
+      responses:
+        "201":
+          description: The promotion.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformPromotion"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /api/v1/platform/promotions/{promotionID}:
+    put:
+      operationId: updatePlatformPromotion
+      tags: [platform]
+      summary: Change or turn off a promotional price
+      description: "Platform administrators only. Subscriptions already created keep the prices they started with."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: promotionID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformPromotionRequest"
+      responses:
+        "200":
+          description: The promotion.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformPromotion"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /api/v1/tenants/{tenantID}/billing:
     get:
       operationId: getBilling
       tags: [billing]
       summary: Subscription, license and plan prices
-      description: "Any member, also while read-only. `days_left` counts today (1 = last day; null = no expiry; 0 or less = ended). Each plan shows the monthly total for the active stores (stores beyond `included_locations` are charged at `extra_location_price`). `available` is false when Stripe is not configured or in the demonstration workshop."
+      description: "Any member, also while read-only. `days_left` counts today (1 = last day; null = no expiry; 0 or less = ended). Each plan shows the monthly total for the active stores and professionals (stores beyond `included_locations` are charged at `extra_location_price`, active members beyond `included_users` at `extra_user_price`); a promotion in force replaces the prices for new subscriptions. `available` is false when Stripe is not configured or in the demonstration workshop."
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -10715,18 +10791,31 @@ components:
     BillingPlanOffer:
       type: object
       additionalProperties: false
-      required: [plan, monthly_price, included_locations, extra_location_price, extra_locations, monthly_total]
+      required: [plan, monthly_price, included_locations, extra_location_price, extra_locations, included_users, extra_user_price, extra_users, monthly_total, promotion]
       properties:
         plan: { $ref: "#/components/schemas/LicensePlan" }
         monthly_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
         included_locations: { type: integer }
         extra_location_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
         extra_locations: { type: integer, description: "Active stores beyond the included ones." }
+        included_users: { type: integer, description: "Professionals (active members) included in the base price." }
+        extra_user_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        extra_users: { type: integer, description: "Active members beyond the included ones." }
         monthly_total: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        promotion:
+          description: "Promotional price in force for new subscriptions of this plan (they keep it), or null."
+          oneOf:
+            - type: "null"
+            - type: object
+              additionalProperties: false
+              required: [name, ends_on]
+              properties:
+                name: { type: string }
+                ends_on: { type: string, format: date }
     BillingSubscription:
       type: object
       additionalProperties: false
-      required: [tenant_id, status, plan, extra_locations, current_period_end, cancel_at_period_end, paid_through, updated_at]
+      required: [tenant_id, status, plan, extra_locations, extra_users, current_period_end, cancel_at_period_end, paid_through, updated_at]
       properties:
         tenant_id: { type: string, format: uuid }
         status:
@@ -10735,6 +10824,7 @@ components:
           description: "Stripe subscription status (`none` = never subscribed). `past_due`: a renewal is not paid yet; the tenant keeps working until `paid_through` plus the grace days."
         plan: { oneOf: [{ $ref: "#/components/schemas/BillingPlan" }, { type: "null" }] }
         extra_locations: { type: integer }
+        extra_users: { type: integer, description: "Professionals charged beyond the included ones." }
         current_period_end: { type: [string, "null"], format: date-time }
         cancel_at_period_end: { type: boolean }
         paid_through: { type: [string, "null"], format: date, description: "End of the period covered by the last paid invoice." }
@@ -10750,7 +10840,7 @@ components:
     BillingStatus:
       type: object
       additionalProperties: false
-      required: [license_plan, license_expires_on, days_left, read_only, is_demo, active_locations, grace_days, subscription, plans, available, can_manage, survey_answered_at]
+      required: [license_plan, license_expires_on, days_left, read_only, is_demo, active_locations, active_users, grace_days, subscription, plans, available, can_manage, survey_answered_at]
       properties:
         license_plan: { $ref: "#/components/schemas/LicensePlan" }
         license_expires_on: { type: [string, "null"], format: date, description: "Last day of the trial or of the paid period plus grace (null = no expiry)." }
@@ -10758,6 +10848,7 @@ components:
         read_only: { type: boolean }
         is_demo: { type: boolean }
         active_locations: { type: integer }
+        active_users: { type: integer, description: "Active members (professionals) of the workshop." }
         grace_days: { type: integer }
         subscription: { $ref: "#/components/schemas/BillingSubscription" }
         plans:
@@ -10804,12 +10895,14 @@ components:
     PlatformPlan:
       type: object
       additionalProperties: false
-      required: [plan, monthly_price, included_locations, extra_location_price, updated_at]
+      required: [plan, monthly_price, included_locations, extra_location_price, included_users, extra_user_price, updated_at]
       properties:
         plan: { $ref: "#/components/schemas/LicensePlan" }
         monthly_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
         included_locations: { type: integer }
         extra_location_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
+        included_users: { type: integer }
+        extra_user_price: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?$" }
         updated_at: { type: string, format: date-time }
     PlatformPlanList:
       type: object
@@ -10825,6 +10918,42 @@ components:
         monthly_price: { type: [string, number] }
         included_locations: { type: integer, minimum: 1, maximum: 1000 }
         extra_location_price: { type: [string, number] }
+        included_users: { type: integer, minimum: 1, maximum: 1000, description: "Omitted keeps the current value." }
+        extra_user_price: { type: [string, number], description: "Omitted keeps the current value." }
+    PlatformPromotion:
+      type: object
+      additionalProperties: false
+      required: [id, name, plan, monthly_price, extra_location_price, extra_user_price, starts_on, ends_on, active, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        plan: { oneOf: [{ $ref: "#/components/schemas/BillingPlan" }, { type: "null" }], description: "null = every paid plan." }
+        monthly_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        extra_location_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        extra_user_price: { type: string, pattern: "^[0-9]+\\.[0-9]{2}$" }
+        starts_on: { type: string, format: date }
+        ends_on: { type: string, format: date }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+    PlatformPromotionList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/PlatformPromotion" } }
+    PlatformPromotionRequest:
+      type: object
+      additionalProperties: false
+      required: [name, monthly_price, extra_location_price, extra_user_price, starts_on, ends_on]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 80 }
+        plan: { oneOf: [{ $ref: "#/components/schemas/BillingPlan" }, { type: "null" }], description: "null or omitted = every paid plan." }
+        monthly_price: { type: [string, number] }
+        extra_location_price: { type: [string, number] }
+        extra_user_price: { type: [string, number] }
+        starts_on: { type: string, format: date }
+        ends_on: { type: string, format: date }
+        active: { type: boolean, description: "Default true; false keeps it saved but off." }
     IntelligenceEffectiveness:
       type: object
       additionalProperties: false
